@@ -1,5 +1,6 @@
 #include <arm_neon.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <stdexcept>
 #include <string>
@@ -44,7 +45,7 @@ inline float DotNeon(const float *a, const float *b, int32_t n) {
 
 void neon_linear(float *out, const float *activations,
                  const TensorView &weights, int32_t num_tokens,
-                 int32_t out_dim, int32_t in_dim) {
+                 int32_t out_dim, int32_t in_dim, ThreadPool *pool) {
   if (weights.type != GgmlType::F32) {
     throw std::runtime_error(
         std::string("neon_f32 backend only supports F32 weights, got ") +
@@ -52,23 +53,38 @@ void neon_linear(float *out, const float *activations,
   }
   const float *w_f32 = weights.f32();
 
-  for (int32_t tok = 0; tok < num_tokens; ++tok) {
-    const float *act_row = activations + static_cast<size_t>(tok) * in_dim;
-    float *out_row = out + static_cast<size_t>(tok) * out_dim;
-    for (int32_t col = 0; col < out_dim; ++col) {
-      out_row[col] =
-          DotNeon(act_row, w_f32 + static_cast<size_t>(col) * in_dim, in_dim);
+  // Each call handles a block of output rows (weight rows). The token loop is
+  // inside, so with several tokens (prefill) a weight row is read from memory
+  // once and reused from cache for every token.
+  auto rows = [&](int64_t row_begin, int64_t row_end) {
+    for (int64_t row = row_begin; row < row_end; ++row) {
+      const float *w_row = w_f32 + static_cast<size_t>(row) * in_dim;
+      for (int32_t tok = 0; tok < num_tokens; ++tok) {
+        out[static_cast<size_t>(tok) * out_dim + row] = DotNeon(
+            activations + static_cast<size_t>(tok) * in_dim, w_row, in_dim);
+      }
     }
+  };
+
+  if (pool == nullptr || pool->size() == 1) {
+    rows(0, out_dim);
+    return;
   }
+  // About 8 chunks per thread: small enough that faster cores can take more
+  // of them, large enough that grabbing a chunk costs little.
+  const int64_t chunk =
+      std::max<int64_t>(16, out_dim / (static_cast<int64_t>(pool->size()) * 8));
+  pool->ParallelFor(out_dim, chunk, rows);
 }
 
 } // namespace
 
-BackendOps MakeNeonBackend() {
-  // Everything except the matmul is <1% of the time, so reuse the scalar ops.
+BackendOps MakeNeonBackend(int num_threads) {
+  // Everything except the matmul is <3% of the time, so reuse the scalar ops.
   BackendOps ops = MakeScalarBackend();
   ops.name = "neon_f32";
   ops.linear = neon_linear;
+  ops.pool = std::make_shared<ThreadPool>(num_threads);
   return ops;
 }
 

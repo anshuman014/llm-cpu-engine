@@ -2,9 +2,11 @@
 #define CPUINFER_BACKEND_HPP_
 
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 #include "cpuinfer/model.hpp"
+#include "cpuinfer/thread_pool.hpp"
 
 namespace cpuinfer {
 
@@ -30,9 +32,10 @@ struct BackendOps {
                const RopeTable &table, RopeType type) = nullptr;
 
   // out[num_tokens][out_dim] = activations[num_tokens][in_dim] @ weights^T
+  // pool may be null (single-threaded).
   void (*linear)(float *out, const float *activations,
                  const TensorView &weights, int32_t num_tokens, int32_t out_dim,
-                 int32_t in_dim) = nullptr;
+                 int32_t in_dim, ThreadPool *pool) = nullptr;
 
   // out[i] = silu(gate[i]) * up[i]
   void (*swiglu)(float *out, const float *gate, const float *up,
@@ -50,10 +53,14 @@ struct BackendOps {
                            int32_t n_past, int32_t num_q_heads,
                            int32_t num_kv_heads, int32_t head_dim,
                            float scale) = nullptr;
+
+  // Worker threads used by linear. Shared so copies of BackendOps share it.
+  std::shared_ptr<ThreadPool> pool;
 };
 
 BackendOps MakeScalarBackend();
-BackendOps MakeNeonBackend(); // ARM NEON matmul; other ops from scalar
+// ARM NEON matmul spread over num_threads threads; other ops from scalar.
+BackendOps MakeNeonBackend(int num_threads);
 
 } // namespace cpuinfer
 

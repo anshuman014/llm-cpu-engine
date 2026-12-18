@@ -80,11 +80,11 @@ std::span<const float> Engine::Forward(std::span<const int32_t> tokens,
     // K and V go straight into the cache; only Q is temporary.
     {
       ScopedOpTimer timer(prof, OpKind::QkvProj);
-      ops_.linear(query_.data(), normed_hidden_.data(), w.w_q, n, cfg.q_dim(),
+      Linear(query_.data(), normed_hidden_.data(), w.w_q, n, cfg.q_dim(),
                   cfg.hidden_dim);
-      ops_.linear(k_new, normed_hidden_.data(), w.w_k, n, cfg.kv_dim(),
+      Linear(k_new, normed_hidden_.data(), w.w_k, n, cfg.kv_dim(),
                   cfg.hidden_dim);
-      ops_.linear(v_new, normed_hidden_.data(), w.w_v, n, cfg.kv_dim(),
+      Linear(v_new, normed_hidden_.data(), w.w_v, n, cfg.kv_dim(),
                   cfg.hidden_dim);
     }
 
@@ -114,7 +114,7 @@ std::span<const float> Engine::Forward(std::span<const int32_t> tokens,
 
     {
       ScopedOpTimer timer(prof, OpKind::OProj);
-      ops_.linear(normed_hidden_.data(), attn_out_.data(), w.w_o, n,
+      Linear(normed_hidden_.data(), attn_out_.data(), w.w_o, n,
                   cfg.hidden_dim, cfg.q_dim());
     }
     for (size_t i = 0; i < hidden_count; ++i) {
@@ -129,16 +129,16 @@ std::span<const float> Engine::Forward(std::span<const int32_t> tokens,
     }
     {
       ScopedOpTimer timer(prof, OpKind::MlpGateUp);
-      ops_.linear(gate_.data(), normed_hidden_.data(), w.w_gate, n, cfg.ffn_dim,
+      Linear(gate_.data(), normed_hidden_.data(), w.w_gate, n, cfg.ffn_dim,
                   cfg.hidden_dim);
-      ops_.linear(up_.data(), normed_hidden_.data(), w.w_up, n, cfg.ffn_dim,
+      Linear(up_.data(), normed_hidden_.data(), w.w_up, n, cfg.ffn_dim,
                   cfg.hidden_dim);
       ops_.swiglu(ffn_hidden_.data(), gate_.data(), up_.data(),
                   static_cast<int64_t>(n) * cfg.ffn_dim);
     }
     {
       ScopedOpTimer timer(prof, OpKind::MlpDown);
-      ops_.linear(normed_hidden_.data(), ffn_hidden_.data(), w.w_down, n,
+      Linear(normed_hidden_.data(), ffn_hidden_.data(), w.w_down, n,
                   cfg.hidden_dim, cfg.ffn_dim);
     }
     for (size_t i = 0; i < hidden_count; ++i) {
@@ -156,7 +156,7 @@ std::span<const float> Engine::Forward(std::span<const int32_t> tokens,
   }
   {
     ScopedOpTimer timer(prof, OpKind::LmHead);
-    ops_.linear(logits_.data(), normed_hidden_.data(), weights_.lm_head, 1,
+    Linear(logits_.data(), normed_hidden_.data(), weights_.lm_head, 1,
                 cfg.vocab_size, cfg.hidden_dim);
   }
   n_past_ += n;

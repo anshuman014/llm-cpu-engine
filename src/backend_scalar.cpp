@@ -93,7 +93,7 @@ void scalar_rope(float *vecs, int32_t num_tokens, int32_t num_heads,
 
 void scalar_linear(float *out, const float *activations,
                    const TensorView &weights, int32_t num_tokens,
-                   int32_t out_dim, int32_t in_dim) {
+                   int32_t out_dim, int32_t in_dim, ThreadPool * /*pool*/) {
   if (weights.type != GgmlType::F32) {
     throw std::runtime_error(
         std::string("scalar_f32 backend only supports F32 weights, got ") +

@@ -14,6 +14,7 @@ add_library(cpuinfer_core STATIC
     src/model.cpp
     src/backend_scalar.cpp
     src/backend_neon.cpp
+    src/thread_pool.cpp
     src/engine.cpp
 )
 target_include_directories(cpuinfer_core PUBLIC include)

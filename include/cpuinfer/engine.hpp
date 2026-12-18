@@ -54,6 +54,10 @@ private:
   std::vector<int32_t> positions_;   // RoPE position per token
 
   void ensure_activation_buffers(int32_t num_tokens);
+  void Linear(float *out, const float *in, const TensorView &w,
+              int32_t num_tokens, int32_t out_dim, int32_t in_dim) {
+    ops_.linear(out, in, w, num_tokens, out_dim, in_dim, ops_.pool.get());
+  }
 };
 
 } // namespace cpuinfer

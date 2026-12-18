@@ -45,6 +45,10 @@ int main(int argc, char **argv) {
   std::string backend_name = "neon";
   cli.add_option("--backend", backend_name, "Matmul kernels to use")
       ->check(CLI::IsMember({"scalar", "neon"}));
+  int32_t num_threads = ThreadPool::DefaultThreadCount();
+  cli.add_option("--threads", num_threads,
+                 "Threads for the neon backend (default: all cores)")
+      ->check(CLI::Range(1, 64));
   cli.add_option("--model", model_path, "Path to a GGUF file")->required();
   cli.add_option("--prompt", prompt, "Text to continue");
   cli.add_option("--max-tokens", max_tokens, "How many tokens to generate");
@@ -65,7 +69,7 @@ int main(int argc, char **argv) {
   const Tokenizer tokenizer = Tokenizer::FromGguf(file);
   const ModelWeights weights = ModelWeights::LoadFromGguf(file);
   const BackendOps backend =
-      backend_name == "scalar" ? MakeScalarBackend() : MakeNeonBackend();
+      backend_name == "scalar" ? MakeScalarBackend() : MakeNeonBackend(num_threads);
   Engine engine(weights, backend);
 
   const std::vector<int32_t> prompt_tokens = tokenizer.Encode(prompt);
@@ -123,7 +127,8 @@ int main(int argc, char **argv) {
   std::printf("total  : %d tokens in %.2f s = %.3f tok/s\n", generated,
               total_seconds, generated / total_seconds);
   std::printf("kv cache: %.1f MB\n", engine.kv_cache_bytes() / (1024.0 * 1024.0));
-  std::printf("backend: %s\n", backend.name);
+  std::printf("backend: %s, %d thread(s)\n", backend.name,
+              backend.pool ? backend.pool->size() : 1);
   if (profile) {
     prefill_prof.print_report("prefill");
     decode_prof.print_report("decode");
