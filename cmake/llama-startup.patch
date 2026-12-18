@@ -1,0 +1,221 @@
+--- a/ggml/src/gguf.cpp
++++ b/ggml/src/gguf.cpp
+@@ -170,6 +170,11 @@
+         data_string = value;
+     }
+ 
++    gguf_kv(const std::string & key, std::vector<std::string> && value)
++            : key(key), is_array(true), type(GGUF_TYPE_STRING), data_string(std::move(value)) {
++        GGML_ASSERT(!key.empty());
++    }
++
+     const std::string & get_key() const {
+         return key;
+     }
+@@ -428,7 +433,7 @@
+             GGML_LOG_ERROR("%s: encountered bad_alloc error while reading value for key '%s'\n", __func__, key.c_str());
+             return false;
+         }
+-        kv.emplace_back(key, value);
++        kv.emplace_back(key, std::move(value));
+     } else {
+         T value;
+         if (!gr.read(value)) {
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -1721,7 +1721,7 @@
+ void llama_model_base::load_vocab(llama_model_loader & ml) {
+     const auto kv = LLM_KV(arch);
+ 
+-    vocab.load(ml, kv);
++    vocab.load(ml, kv, !hparams.vocab_only);
+ }
+ 
+ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+--- a/src/llama-vocab.h
++++ b/src/llama-vocab.h
+@@ -105,7 +105,7 @@
+     llama_vocab();
+     ~llama_vocab();
+ 
+-    void load(llama_model_loader & ml, const LLM_KV & kv);
++    void load(llama_model_loader & ml, const LLM_KV & kv, bool cache_token_pieces);
+ 
+     std::string get_tokenizer_model() const;
+     std::string get_tokenizer_pre() const;
+--- a/src/llama-vocab.cpp
++++ b/src/llama-vocab.cpp
+@@ -6,6 +6,7 @@
+ #include "llama-model-loader.h"
+ 
+ #include "unicode.h"
++#include <ankerl/unordered_dense.h>
+ 
+ #include <algorithm>
+ #include <cassert>
+@@ -16,6 +17,7 @@
+ #include <cstring>
+ #include <cstdlib>
+ #include <forward_list>
++#include <future>
+ #include <limits>
+ #include <map>
+ #include <queue>
+@@ -2148,18 +2150,12 @@
+ 
+     llama_metaspace_prepend_scheme metaspace_prepend_scheme = LLAMA_METASPACE_PREPEND_SCHEME_NEVER;
+ 
+-    std::unordered_map<std::string, llama_token> token_to_id;
++    ankerl::unordered_dense::map<std::string, llama_token> token_to_id;
+     std::vector<token_data>                      id_to_token;
+ 
+     std::vector<llama_token> cache_special_tokens;
+     std::vector<std::string> cache_token_to_piece; // llama_token_to_piece(special = true);
+-    struct pair_hash {
+-        size_t operator()(const std::pair<std::string, std::string> & p) const {
+-            return std::hash<std::string>{}(p.first) ^  //create some hash for pair
+-                   (std::hash<std::string>{}(p.second) << 1);
+-        }
+-    };
+-    std::unordered_map<std::pair<std::string, std::string>, int, pair_hash> bpe_ranks;
++    ankerl::unordered_dense::map<std::pair<std::string, std::string>, int> bpe_ranks;
+ 
+     // set of all tokens that cause "end of generation"
+     std::set<llama_token> special_eog_ids;
+@@ -2175,7 +2171,7 @@
+ 
+     ~impl() = default;
+ 
+-    void load(llama_model_loader & ml, const LLM_KV & kv);
++    void load(llama_model_loader & ml, const LLM_KV & kv, bool cache_token_pieces);
+ 
+     enum llama_vocab_type get_type() const;
+ 
+@@ -2276,7 +2272,8 @@
+     return true;
+ }
+ 
+-void llama_vocab::impl::load(llama_model_loader & ml, const LLM_KV & kv) {
++void llama_vocab::impl::load(llama_model_loader & ml, const LLM_KV & kv, bool cache_token_pieces) {
++    std::future<void> merge_load;
+     struct gguf_context * ctx = ml.metadata;
+ 
+     // determine vocab type
+@@ -2336,14 +2333,14 @@
+             // Kimi-K2 uses custom tokenization without traditional BPE merges
+             const bool is_kimi_k2 = (tokenizer_pre == "kimi-k2");
+ 
+-            // read bpe merges and populate bpe ranks
+-            if (!load_bpe_ranks(ctx, kv)) {
+-                if (!is_kimi_k2) {
+-                    throw std::runtime_error("cannot find tokenizer merges in model file\n");
+-                }
+-                // Kimi-K2 doesn't need merges, skip
+-                LLAMA_LOG_INFO("%s: Kimi-K2 tokenizer detected, skipping BPE merges\n", __func__);
+-            }
++            merge_load = std::async(std::launch::async, [this, ctx, &kv, is_kimi_k2] {
++                if (!load_bpe_ranks(ctx, kv)) {
++                    if (!is_kimi_k2) {
++                        throw std::runtime_error("cannot find tokenizer merges in model file\n");
++                    }
++                    LLAMA_LOG_INFO("%s: Kimi-K2 tokenizer detected, skipping BPE merges\n", __func__);
++                }
++            });
+ 
+             // default special tokens
+             special_bos_id  = 11;
+@@ -2914,6 +2911,9 @@
+         }
+     }
+ 
++    if (merge_load.valid()) {
++        merge_load.get();
++    }
+     init_tokenizer(type);
+ 
+     // determine the newline token: LLaMA "<0x0A>" == 10 == '\n', Falcon 193 == '\n'
+@@ -3064,6 +3064,12 @@
+         //       for now, we apply this workaround to find the tokens based on their text
+ 
+         for (const auto & t : token_to_id) {
++            // Candidate markers begin with ASCII punctuation or the UTF-8
++            // byte for the SentencePiece whitespace marker.
++            const auto first = static_cast<unsigned char>(t.first.front());
++            if (first != '<' && first != '_' && first != '[' && first != 0xe2) {
++                continue;
++            }
+             auto & attr = id_to_token[t.second].attr;
+ 
+             // find EOT token: "<|eot_id|>", "<|im_end|>", "<end_of_turn>", etc.
+@@ -3267,7 +3273,8 @@
+         for (const auto & t : token_to_id) {
+             auto & attr = id_to_token[t.second].attr;
+ 
+-            if (false
++            const char first = t.first.front();
++            if ((first == '<' || first == '_' || first == '[') && (false
+                     || t.first == "<|eot_id|>"
+                     || t.first == "<|eot|>"    // muse-spark
+                     || t.first == "<|im_end|>"
+@@ -3293,7 +3300,7 @@
+                     || t.first == "<｜end▁of▁sentence｜>" // deepseek-ocr
+                     || t.first == "[e~[" // minimax-m2/m3
+                     || t.first == "<|ifm|im_end|>" // k2-horizon
+-               ) {
++               )) {
+                 special_eog_ids.insert(t.second);
+                 if ((attr & LLAMA_TOKEN_ATTR_CONTROL) == 0) {
+                     LLAMA_LOG_WARN("%s: control-looking token: %6d '%s' was not control-type; this is probably a bug in the model. its type will be overridden\n",
+@@ -3312,10 +3319,10 @@
+         }
+ 
+         // @ngxson : quick hack for gpt-oss, always render these tokens
+-        for (const auto & t : token_to_id) {
+-            auto & attr = id_to_token[t.second].attr;
+-
+-            if (t.first == "<|channel|>" || t.first == "<|message|>" || t.first == "<|start|>" || t.first == "<|constrain|>") {
++        for (const char * name : {"<|channel|>", "<|message|>", "<|start|>", "<|constrain|>"}) {
++            if (const auto it = token_to_id.find(name); it != token_to_id.end()) {
++                const auto & t = *it;
++                auto & attr = id_to_token[t.second].attr;
+                 LLAMA_LOG_WARN("%s: setting token '%s' (%d) attribute to USER_DEFINED (%u), old attributes: %u\n",
+                         __func__, t.first.c_str(), t.second, LLAMA_TOKEN_ATTR_USER_DEFINED, attr);
+ 
+@@ -3436,8 +3443,8 @@
+         LLAMA_LOG_INFO("%s: special tokens cache size = %u\n", __func__, (uint32_t) cache_special_tokens.size());
+     }
+ 
+-    // build token to piece cache
+-    {
++    // Vocabulary-only Qwen clients can use the same decoder on demand.
++    if (cache_token_pieces || pre_type != LLAMA_VOCAB_PRE_TYPE_QWEN2) {
+         size_t size_cache = 0;
+ 
+         std::vector<std::string> cache(n_tokens);
+@@ -3790,8 +3797,13 @@
+     std::string decoded_text;
+     decoded_text.reserve(text.size());
+ 
+-    const auto cpts = unicode_cpts_from_utf8(text);
+-    for (const auto cpt : cpts) {
++    for (size_t offset = 0; offset < text.size();) {
++        uint32_t cpt = 0xfffd;
++        try {
++            cpt = unicode_cpt_from_utf8(text, offset);
++        } catch (const std::invalid_argument &) {
++            ++offset;
++        }
+         try {
+             decoded_text += unicode_cpt_to_byte(cpt);
+         } catch (const std::out_of_range & /*e*/) {
+@@ -4363,8 +4375,8 @@
+ 
+ llama_vocab::~llama_vocab() = default;
+ 
+-void llama_vocab::load(llama_model_loader & ml, const LLM_KV & kv) {
+-    pimpl->load(ml, kv);
++void llama_vocab::load(llama_model_loader & ml, const LLM_KV & kv, bool cache_token_pieces) {
++    pimpl->load(ml, kv, cache_token_pieces);
+ }
+ 
+ std::string llama_vocab::get_tokenizer_model() const {

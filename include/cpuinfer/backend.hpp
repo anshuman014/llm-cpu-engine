@@ -1,0 +1,56 @@
+#ifndef CPUINFER_BACKEND_HPP_
+#define CPUINFER_BACKEND_HPP_
+
+#include <cstdint>
+#include <vector>
+
+#include "cpuinfer/model.hpp"
+
+namespace cpuinfer {
+
+// Precomputed RoPE rotation angles: cos/sin of (pos * theta^(-2i/head_dim)) for
+// every position and pair i.
+struct RopeTable {
+  int32_t half_dim = 0;
+  std::vector<float> cos_table; // [max_pos][half_dim]
+  std::vector<float> sin_table; // [max_pos][half_dim]
+
+  static RopeTable build(int32_t max_pos, int32_t head_dim, float theta);
+};
+
+struct BackendOps {
+  const char *name = "scalar_f32";
+
+  // out[r] = input[r] / rms(input[r]) * weight
+  void (*rmsnorm)(float *out, const float *input, const float *weight,
+                  int32_t num_rows, int32_t dim, float eps) = nullptr;
+
+  void (*rope)(float *vecs, int32_t num_tokens, int32_t num_heads,
+               int32_t head_dim, const int32_t *positions,
+               const RopeTable &table, RopeType type) = nullptr;
+
+  // out[num_tokens][out_dim] = activations[num_tokens][in_dim] @ weights^T
+  void (*linear)(float *out, const float *activations,
+                 const TensorView &weights, int32_t num_tokens, int32_t out_dim,
+                 int32_t in_dim) = nullptr;
+
+  // out[i] = silu(gate[i]) * up[i]
+  void (*swiglu)(float *out, const float *gate, const float *up,
+                 int64_t count) = nullptr;
+
+  // out[t] = token_embd[tokens[t]]
+  void (*embed_lookup)(float *out, const TensorView &token_embd,
+                       const int32_t *tokens, int32_t num_tokens,
+                       int32_t hidden_dim) = nullptr;
+
+  void (*causal_attention)(float *out, const float *q, const float *k,
+                           const float *v, int32_t num_tokens,
+                           int32_t num_q_heads, int32_t num_kv_heads,
+                           int32_t head_dim, float scale) = nullptr;
+};
+
+BackendOps MakeScalarBackend();
+
+} // namespace cpuinfer
+
+#endif // CPUINFER_BACKEND_HPP_
