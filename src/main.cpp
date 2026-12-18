@@ -63,37 +63,64 @@ int main(int argc, char **argv) {
   const ModelWeights weights = ModelWeights::LoadFromGguf(file);
   Engine engine(weights, MakeScalarBackend());
 
-  std::vector<int32_t> tokens = tokenizer.Encode(prompt);
+  const std::vector<int32_t> prompt_tokens = tokenizer.Encode(prompt);
   WriteText(prompt);
 
-  Profiler prof;
-  Profiler *prof_ptr = profile ? &prof : nullptr;
-  const auto start = std::chrono::steady_clock::now();
+  using Clock = std::chrono::steady_clock;
+  auto seconds_since = [](Clock::time_point t) {
+    return std::chrono::duration<double>(Clock::now() - t).count();
+  };
+
+  Profiler prefill_prof;
+  Profiler decode_prof;
+  engine.Reset();
+
+  // Prefill: the whole prompt in one pass fills the KV cache and gives the
+  // scores for the first new token.
+  const auto start = Clock::now();
+  std::span<const float> logits =
+      engine.Forward(prompt_tokens, profile ? &prefill_prof : nullptr);
+  const double prefill_seconds = seconds_since(start);
+
+  if (!dump_logits_path.empty()) {
+    std::ofstream out(dump_logits_path, std::ios::binary);
+    out.write(reinterpret_cast<const char *>(logits.data()),
+              static_cast<std::streamsize>(logits.size_bytes()));
+  }
+
+  // Decode: one token per pass; everything before it comes from the cache.
+  const auto decode_start = Clock::now();
   int32_t generated = 0;
-  for (; generated < max_tokens; ++generated) {
-    const std::span<const float> logits = engine.Forward(tokens, prof_ptr);
-
-    if (generated == 0 && !dump_logits_path.empty()) {
-      std::ofstream out(dump_logits_path, std::ios::binary);
-      out.write(reinterpret_cast<const char *>(logits.data()),
-                static_cast<std::streamsize>(logits.size_bytes()));
-    }
-
+  int32_t decode_steps = 0;
+  while (generated < max_tokens) {
     const int32_t next = Argmax(logits);
     if (tokenizer.IsEos(next)) {
       break;
     }
     WriteText(tokenizer.DecodeToken(next));
-    tokens.push_back(next);
+    ++generated;
+    if (generated == max_tokens) {
+      break; // no need to score a token we will not print
+    }
+    logits = engine.Forward({&next, 1}, profile ? &decode_prof : nullptr);
+    ++decode_steps;
   }
+  const double decode_seconds = seconds_since(decode_start);
+  const double total_seconds = seconds_since(start);
 
-  const double seconds =
-      std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
-          .count();
-  std::printf("\n\n%d tokens in %.2f s = %.3f tok/s\n", generated, seconds,
-              generated / seconds);
+  std::printf("\n\n");
+  std::printf("prefill: %zu tokens in %.3f s (time to first token)\n",
+              prompt_tokens.size(), prefill_seconds);
+  std::printf("decode : %d steps in %.3f s = %.3f tok/s (%.1f ms/token)\n",
+              decode_steps, decode_seconds,
+              decode_steps > 0 ? decode_steps / decode_seconds : 0.0,
+              decode_steps > 0 ? 1e3 * decode_seconds / decode_steps : 0.0);
+  std::printf("total  : %d tokens in %.2f s = %.3f tok/s\n", generated,
+              total_seconds, generated / total_seconds);
+  std::printf("kv cache: %.1f MB\n", engine.kv_cache_bytes() / (1024.0 * 1024.0));
   if (profile) {
-    prof.print_report("all forward passes");
+    prefill_prof.print_report("prefill");
+    decode_prof.print_report("decode");
   }
   return 0;
 }

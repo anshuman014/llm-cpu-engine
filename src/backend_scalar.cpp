@@ -139,23 +139,26 @@ void scalar_embed_lookup(float *out, const TensorView &token_embd,
 }
 
 void scalar_causal_attention(float *out, const float *q, const float *k,
-                             const float *v, int32_t num_tokens,
+                             const float *v, int32_t num_new, int32_t n_past,
                              int32_t num_q_heads, int32_t num_kv_heads,
                              int32_t head_dim, float scale) {
   const int32_t gqa_group = num_q_heads / num_kv_heads;
-  std::vector<float> scores(static_cast<size_t>(num_tokens));
+  std::vector<float> scores(static_cast<size_t>(n_past + num_new));
 
   for (int32_t kv_head = 0; kv_head < num_kv_heads; ++kv_head) {
     for (int32_t g = 0; g < gqa_group; ++g) {
       const int32_t q_head = kv_head * gqa_group + g;
 
-      for (int32_t tok = 0; tok < num_tokens; ++tok) {
+      for (int32_t tok = 0; tok < num_new; ++tok) {
         const float *q_vec =
             q + (static_cast<size_t>(tok) * num_q_heads + q_head) * head_dim;
+        // This token sits at position n_past + tok and sees everything up to
+        // and including itself.
+        const int32_t last_pos = n_past + tok;
 
         // 1. Score every position up to and including this one.
         float max_score = -std::numeric_limits<float>::infinity();
-        for (int32_t k_pos = 0; k_pos <= tok; ++k_pos) {
+        for (int32_t k_pos = 0; k_pos <= last_pos; ++k_pos) {
           const float *k_vec =
               k +
               (static_cast<size_t>(k_pos) * num_kv_heads + kv_head) * head_dim;
@@ -172,14 +175,14 @@ void scalar_causal_attention(float *out, const float *q, const float *k,
 
         // 2. Softmax: positive weights that add up to 1.
         double sum_exp = 0.0;
-        for (int32_t k_pos = 0; k_pos <= tok; ++k_pos) {
+        for (int32_t k_pos = 0; k_pos <= last_pos; ++k_pos) {
           const float weight =
               std::exp(scores[static_cast<size_t>(k_pos)] - max_score);
           scores[static_cast<size_t>(k_pos)] = weight;
           sum_exp += static_cast<double>(weight);
         }
         const float inv_sum = static_cast<float>(1.0 / sum_exp);
-        for (int32_t k_pos = 0; k_pos <= tok; ++k_pos) {
+        for (int32_t k_pos = 0; k_pos <= last_pos; ++k_pos) {
           scores[static_cast<size_t>(k_pos)] *= inv_sum;
         }
 
@@ -187,7 +190,7 @@ void scalar_causal_attention(float *out, const float *q, const float *k,
         float *out_vec =
             out + (static_cast<size_t>(tok) * num_q_heads + q_head) * head_dim;
         std::memset(out_vec, 0, static_cast<size_t>(head_dim) * sizeof(float));
-        for (int32_t k_pos = 0; k_pos <= tok; ++k_pos) {
+        for (int32_t k_pos = 0; k_pos <= last_pos; ++k_pos) {
           const float *v_vec =
               v +
               (static_cast<size_t>(k_pos) * num_kv_heads + kv_head) * head_dim;

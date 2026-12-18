@@ -43,10 +43,13 @@ struct BackendOps {
                        const int32_t *tokens, int32_t num_tokens,
                        int32_t hidden_dim) = nullptr;
 
-  void (*causal_attention)(float *out, const float *q, const float *k,
-                           const float *v, int32_t num_tokens,
-                           int32_t num_q_heads, int32_t num_kv_heads,
-                           int32_t head_dim, float scale) = nullptr;
+  // q holds the num_new newest tokens. k_cache/v_cache hold n_past + num_new
+  // positions; new token t attends to positions 0 .. n_past + t.
+  void (*causal_attention)(float *out, const float *q, const float *k_cache,
+                           const float *v_cache, int32_t num_new,
+                           int32_t n_past, int32_t num_q_heads,
+                           int32_t num_kv_heads, int32_t head_dim,
+                           float scale) = nullptr;
 };
 
 BackendOps MakeScalarBackend();
