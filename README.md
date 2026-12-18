@@ -113,7 +113,7 @@ python3 -m venv .venv
     --outtype q8_0 --outfile models/qwen3-0.6b-q8_0.gguf
 
 # Generate
-./build/cpuinfer --model models/qwen3-0.6b-q8_0.gguf \
+./build/llm-cpu-engine --model models/qwen3-0.6b-q8_0.gguf \
     --prompt "The capital of France is" --max-tokens 64 --profile
 ```
 
@@ -140,10 +140,10 @@ decode : 63 steps in 0.589 s = 106.983 tok/s (9.3 ms/token)
 ```sh
 # KV cache consistency: whole prompt vs chunks vs one token at a time must give
 # bit-identical logits (exercises prefill on top of an existing cache)
-./build/cpuinfer_check --model models/qwen3-0.6b-q8_0.gguf
+./build/llm-cpu-engine-check --model models/qwen3-0.6b-q8_0.gguf
 
 # Compare logits with Hugging Face transformers
 .venv/bin/python tools/reference.py models/Qwen3-0.6B "The capital of France is" ref.f32
-./build/cpuinfer --model models/qwen3-0.6b-f32.gguf --dump-logits ours.f32
+./build/llm-cpu-engine --model models/qwen3-0.6b-f32.gguf --dump-logits ours.f32
 .venv/bin/python tools/compare.py ref.f32 ours.f32
 ```

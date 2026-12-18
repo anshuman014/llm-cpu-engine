@@ -5,7 +5,7 @@
 // depend on which call it arrives in. This exercises the path main never takes
 // on its own: several new tokens while the cache already holds some.
 //
-// Usage: cpuinfer_check --model <gguf> [--backend scalar|neon]
+// Usage: llm-cpu-engine-check --model <gguf> [--backend scalar|neon]
 
 #include <cstdio>
 #include <cstring>
