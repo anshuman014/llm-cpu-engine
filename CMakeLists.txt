@@ -26,3 +26,7 @@ target_link_libraries(cpuinfer PRIVATE cpuinfer_core CLI11::CLI11 llama)
 foreach(target cpuinfer_core cpuinfer)
     target_compile_options(${target} PRIVATE -O3 -Wall -Wextra -Wpedantic)
 endforeach()
+
+add_executable(cpuinfer_check tests/check_kv_cache.cpp)
+target_link_libraries(cpuinfer_check PRIVATE cpuinfer_core CLI11::CLI11 llama)
+target_compile_options(cpuinfer_check PRIVATE -O3 -Wall -Wextra -Wpedantic)
