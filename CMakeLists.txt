@@ -13,6 +13,7 @@ add_library(cpuinfer_core STATIC
     src/tokenizer.cpp
     src/model.cpp
     src/backend_scalar.cpp
+    src/backend_neon.cpp
     src/engine.cpp
 )
 target_include_directories(cpuinfer_core PUBLIC include)

@@ -42,6 +42,9 @@ int main(int argc, char **argv) {
   int32_t max_tokens = 16;
   bool profile = false;
   std::string dump_logits_path;
+  std::string backend_name = "neon";
+  cli.add_option("--backend", backend_name, "Matmul kernels to use")
+      ->check(CLI::IsMember({"scalar", "neon"}));
   cli.add_option("--model", model_path, "Path to a GGUF file")->required();
   cli.add_option("--prompt", prompt, "Text to continue");
   cli.add_option("--max-tokens", max_tokens, "How many tokens to generate");
@@ -61,7 +64,9 @@ int main(int argc, char **argv) {
   const GgufFile file = GgufFile::Open(model_path);
   const Tokenizer tokenizer = Tokenizer::FromGguf(file);
   const ModelWeights weights = ModelWeights::LoadFromGguf(file);
-  Engine engine(weights, MakeScalarBackend());
+  const BackendOps backend =
+      backend_name == "scalar" ? MakeScalarBackend() : MakeNeonBackend();
+  Engine engine(weights, backend);
 
   const std::vector<int32_t> prompt_tokens = tokenizer.Encode(prompt);
   WriteText(prompt);
@@ -118,6 +123,7 @@ int main(int argc, char **argv) {
   std::printf("total  : %d tokens in %.2f s = %.3f tok/s\n", generated,
               total_seconds, generated / total_seconds);
   std::printf("kv cache: %.1f MB\n", engine.kv_cache_bytes() / (1024.0 * 1024.0));
+  std::printf("backend: %s\n", backend.name);
   if (profile) {
     prefill_prof.print_report("prefill");
     decode_prof.print_report("decode");

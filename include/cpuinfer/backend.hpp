@@ -53,6 +53,7 @@ struct BackendOps {
 };
 
 BackendOps MakeScalarBackend();
+BackendOps MakeNeonBackend(); // ARM NEON matmul; other ops from scalar
 
 } // namespace cpuinfer
 
