@@ -49,6 +49,11 @@ int main(int argc, char **argv) {
   cli.add_option("--threads", num_threads,
                  "Threads for the neon backend (default: all cores)")
       ->check(CLI::Range(1, 64));
+  std::string q8_act = "int8";
+  cli.add_option("--q8-act", q8_act,
+                 "Q8_0 matmul: int8 (round activations, faster) or float "
+                 "(keep activations in float, more accurate)")
+      ->check(CLI::IsMember({"int8", "float"}));
   cli.add_option("--model", model_path, "Path to a GGUF file")->required();
   cli.add_option("--prompt", prompt, "Text to continue");
   cli.add_option("--max-tokens", max_tokens, "How many tokens to generate");
@@ -69,7 +74,7 @@ int main(int argc, char **argv) {
   const Tokenizer tokenizer = Tokenizer::FromGguf(file);
   const ModelWeights weights = ModelWeights::LoadFromGguf(file);
   const BackendOps backend =
-      backend_name == "scalar" ? MakeScalarBackend() : MakeNeonBackend(num_threads);
+      backend_name == "scalar" ? MakeScalarBackend() : MakeNeonBackend(num_threads, q8_act == "float");
   Engine engine(weights, backend);
 
   const std::vector<int32_t> prompt_tokens = tokenizer.Encode(prompt);

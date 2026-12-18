@@ -21,7 +21,7 @@ struct RopeTable {
 };
 
 struct BackendOps {
-  const char *name = "scalar_f32";
+  const char *name = "scalar";
 
   // out[r] = input[r] / rms(input[r]) * weight
   void (*rmsnorm)(float *out, const float *input, const float *weight,
@@ -60,7 +60,9 @@ struct BackendOps {
 
 BackendOps MakeScalarBackend();
 // ARM NEON matmul spread over num_threads threads; other ops from scalar.
-BackendOps MakeNeonBackend(int num_threads);
+// For Q8_0 weights, q8_float_activations keeps activations in float (more
+// accurate, slower) instead of rounding them to int8 for SDOT.
+BackendOps MakeNeonBackend(int num_threads, bool q8_float_activations = false);
 
 } // namespace cpuinfer
 

@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "cpuinfer/backend.hpp"
+#include "cpuinfer/quant.hpp"
 
 namespace cpuinfer {
 
@@ -94,23 +95,35 @@ void scalar_rope(float *vecs, int32_t num_tokens, int32_t num_heads,
 void scalar_linear(float *out, const float *activations,
                    const TensorView &weights, int32_t num_tokens,
                    int32_t out_dim, int32_t in_dim, ThreadPool * /*pool*/) {
-  if (weights.type != GgmlType::F32) {
+  // Reference path: Q8_0 rows are expanded back to floats, then everything is
+  // plain float math. Slow, but it shows what the fast kernels should produce.
+  std::vector<float> row_buf;
+  if (weights.type == GgmlType::Q8_0) {
+    row_buf.resize(static_cast<size_t>(in_dim));
+  } else if (weights.type != GgmlType::F32) {
     throw std::runtime_error(
-        std::string("scalar_f32 backend only supports F32 weights, got ") +
+        std::string("scalar backend supports F32 and Q8_0 weights, got ") +
         GgmlTypeName(weights.type));
   }
-  const float *w_f32 = weights.f32();
+  const size_t blocks_per_row = static_cast<size_t>(in_dim) / kQ8BlockSize;
 
-  for (int32_t tok = 0; tok < num_tokens; ++tok) {
-    const float *act_row = activations + static_cast<size_t>(tok) * in_dim;
-    float *out_row = out + static_cast<size_t>(tok) * out_dim;
-    for (int32_t col = 0; col < out_dim; ++col) {
-      const float *w_row = w_f32 + static_cast<size_t>(col) * in_dim;
+  for (int32_t col = 0; col < out_dim; ++col) {
+    const float *w_row;
+    if (weights.type == GgmlType::Q8_0) {
+      DequantizeRowQ8_0(static_cast<const BlockQ8_0 *>(weights.data) +
+                            static_cast<size_t>(col) * blocks_per_row,
+                        row_buf.data(), in_dim);
+      w_row = row_buf.data();
+    } else {
+      w_row = weights.f32() + static_cast<size_t>(col) * in_dim;
+    }
+    for (int32_t tok = 0; tok < num_tokens; ++tok) {
+      const float *act_row = activations + static_cast<size_t>(tok) * in_dim;
       float acc = 0.0f;
       for (int32_t k = 0; k < in_dim; ++k) {
         acc += act_row[k] * w_row[k];
       }
-      out_row[col] = acc;
+      out[static_cast<size_t>(tok) * out_dim + col] = acc;
     }
   }
 }
@@ -126,15 +139,22 @@ void scalar_swiglu(float *out, const float *gate, const float *up,
 void scalar_embed_lookup(float *out, const TensorView &token_embd,
                          const int32_t *tokens, int32_t num_tokens,
                          int32_t hidden_dim) {
-  if (token_embd.type != GgmlType::F32) {
-    throw std::runtime_error("scalar_f32 embed_lookup requires F32 token_embd");
-  }
-  const float *table = token_embd.f32();
   for (int32_t tok = 0; tok < num_tokens; ++tok) {
-    const int32_t token_id = tokens[tok];
-    std::memcpy(out + static_cast<size_t>(tok) * hidden_dim,
-                table + static_cast<size_t>(token_id) * hidden_dim,
-                static_cast<size_t>(hidden_dim) * sizeof(float));
+    const size_t row = static_cast<size_t>(tokens[tok]);
+    float *dst = out + static_cast<size_t>(tok) * hidden_dim;
+    if (token_embd.type == GgmlType::F32) {
+      std::memcpy(dst, token_embd.f32() + row * hidden_dim,
+                  static_cast<size_t>(hidden_dim) * sizeof(float));
+    } else if (token_embd.type == GgmlType::Q8_0) {
+      const size_t blocks_per_row = static_cast<size_t>(hidden_dim) / kQ8BlockSize;
+      DequantizeRowQ8_0(static_cast<const BlockQ8_0 *>(token_embd.data) +
+                            row * blocks_per_row,
+                        dst, hidden_dim);
+    } else {
+      throw std::runtime_error(
+          std::string("embed_lookup supports F32 and Q8_0, got ") +
+          GgmlTypeName(token_embd.type));
+    }
   }
 }
 
@@ -208,7 +228,7 @@ void scalar_causal_attention(float *out, const float *q, const float *k,
 
 BackendOps MakeScalarBackend() {
   BackendOps ops;
-  ops.name = "scalar_f32";
+  ops.name = "scalar";
   ops.rmsnorm = scalar_rmsnorm;
   ops.rope = scalar_rope;
   ops.linear = scalar_linear;

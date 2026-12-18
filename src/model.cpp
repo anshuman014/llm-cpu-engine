@@ -27,6 +27,9 @@ void CheckMatrixShape(const TensorView &view, int64_t expected_in_dim,
   if (std::ranges::find(supported, view.type) == supported.end()) {
     throw std::runtime_error("Unsupported weight format in " + name);
   }
+  if (view.type == GgmlType::Q8_0 && view.in_dim % 32 != 0) {
+    throw std::runtime_error("Q8_0 rows must be a multiple of 32 in " + name);
+  }
 
   if (view.in_dim != expected_in_dim || view.out_dim != expected_out_dim) {
     throw std::runtime_error("Tensor shape mismatch for " + name + ": got [" +
